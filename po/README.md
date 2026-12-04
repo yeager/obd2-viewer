@@ -1,16 +1,24 @@
-# Translations
+# Translation workflow
 
-Translations for **obd2-viewer** are managed via **Transifex**:
+Translation work for OBD2 Viewer is coordinated at the
+[OBD2 Viewer translation page](https://www.danielnylander.se/translations).
 
-👉 https://www.transifex.com/danielnylander/obd2-viewer/
+The gettext source template is `obd2-viewer.pot`; the Swedish catalog is
+`sv.po`. The template includes interface strings and the DTC descriptions
+loaded dynamically from the AndrOBD catalog. Regenerate it after changing
+translatable source text or diagnostic-code data:
 
-## How to contribute translations
+```bash
+python3 tools/update-pot.py
+msgmerge --update po/sv.po po/obd2-viewer.pot
+```
 
-1. Create a free account on [Transifex](https://www.transifex.com/)
-2. Join the [obd2-viewer project](https://www.transifex.com/danielnylander/obd2-viewer/)
-3. Translate strings in the web editor
-4. Translations are automatically synced to this repository via CI
+Compile the catalog for a source checkout with:
 
-## ⚠️ Please do NOT submit pull requests for translations
+```bash
+mkdir -p locale/sv/LC_MESSAGES
+msgfmt po/sv.po -o locale/sv/LC_MESSAGES/obd2-viewer.mo
+```
 
-All translation work should be done in Transifex. PRs that modify `.po` files directly will be closed — Transifex is the single source of truth and any manual changes will be overwritten by the next sync.
+The release build compiles the approved catalogs and includes them in the
+Debian, RPM, and Python distributions.

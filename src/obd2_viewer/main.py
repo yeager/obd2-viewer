@@ -355,7 +355,7 @@ class MainWindow(Adw.ApplicationWindow):
         about.set_issue_url("https://github.com/yeager/obd2-viewer/issues")
         about.set_copyright("© 2026 Daniel Nylander")
         about.set_license_type(Gtk.License.GPL_3_0)
-        about.set_translator_credits(_("Translate this app: %s") % "https://www.transifex.com/danielnylander/obd2-viewer/")
+        about.set_translator_credits(_("Translate this app: %s") % "https://www.danielnylander.se/translations")
         about.present(self)
 
     def show_shortcuts(self, action, param):

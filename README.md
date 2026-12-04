@@ -27,6 +27,7 @@ data as experimental because python-OBD support varies.
 ## Languages and diagnostic catalogs
 
 The interface uses gettext and ships with English and Swedish translations.
+Translation work is coordinated at the [OBD2 Viewer translation page](https://www.danielnylander.se/translations).
 The Swedish interface catalog is in [`po/sv.po`](po/sv.po). The DTC catalog
 contains 3,584 English P, B, C, and U code descriptions and 3,584 Swedish
 descriptions. AndrOBD's additional translated DTC and OBD data-label catalogs
@@ -49,7 +50,18 @@ msgmerge --update po/sv.po po/obd2-viewer.pot
 Download the `.deb` package for Debian or Ubuntu, or the `.rpm` package for
 Fedora, from the [GitHub Releases page](https://github.com/yeager/obd2-viewer/releases).
 
-On Debian or Ubuntu, install the downloaded package and GTK dependencies with:
+For package-manager updates, first configure the signed [Yeager APT
+repository](https://github.com/yeager/debian-repo#setup) on Debian or Ubuntu,
+or the [Yeager RPM repository](https://github.com/yeager/rpm-repo#setup) on
+Fedora. Then install OBD2 Viewer by its package name:
+
+```bash
+sudo apt install obd2-viewer
+sudo dnf install obd2-viewer
+```
+
+To install a downloaded package directly, use the matching command below.
+On Debian or Ubuntu:
 
 ```bash
 sudo apt install ./obd2-viewer_*_all.deb
