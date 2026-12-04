@@ -1,14 +1,19 @@
 [project]
 name = "obd2-viewer"
-version = "0.2.4"
+version = "0.3.0"
 description = "OBD2 diagnostic data viewer and logger"
+readme = "README.md"
 authors = [{name = "Daniel Nylander", email = "daniel@danielnylander.se"}]
-license = {text = "GPL-3.0-or-later"}
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "obd",
     "PyGObject",
 ]
+
+[tool.setuptools.package-data]
+obd2_viewer = ["data/*.csv", "data/*.md", "data/androbd-locales/*.properties", "locale/**/*.mo"]
 
 [project.gui-scripts]
 obd2-viewer = "obd2_viewer.main:main"

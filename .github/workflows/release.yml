@@ -17,57 +17,43 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install tools
+      - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gettext
-          curl -o- https://raw.githubusercontent.com/transifex/cli/master/install.sh | bash
-          sudo mv tx /usr/local/bin/
-
-      - name: Pull translations
-        env:
-          TX_TOKEN: ${{ secrets.TX_TOKEN }}
-        run: |
-          if [ -n "$TX_TOKEN" ]; then tx pull -a --force --minimum-perc 10; else echo "No TX_TOKEN, skipping"; fi
-          ls -la po/*.po 2>/dev/null || echo "No translations yet"
+          sudo apt-get install -y gettext dpkg-dev rpm
 
       - name: Compile translations
         run: |
           for po in po/*.po; do
             [ -f "$po" ] || continue
             lang=$(basename "$po" .po)
-            mkdir -p locale/$lang/LC_MESSAGES
-            msgfmt -o locale/$lang/LC_MESSAGES/obd2-viewer.mo "$po"
+            mkdir -p "locale/$lang/LC_MESSAGES"
+            msgfmt -o "locale/$lang/LC_MESSAGES/obd2-viewer.mo" "$po"
           done
 
       - name: Build .deb
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           PKG=$(mktemp -d)
-          mkdir -p $PKG/usr/lib/python3/dist-packages/obd2_viewer
-          mkdir -p $PKG/usr/bin
-          mkdir -p $PKG/usr/share/applications
-          mkdir -p $PKG/usr/share/icons/hicolor/scalable/apps
-          mkdir -p $PKG/usr/share/man/man1
-          mkdir -p $PKG/DEBIAN
-
-          cp src/obd2_viewer/*.py $PKG/usr/lib/python3/dist-packages/obd2_viewer/
-
+          APP="$PKG/usr/lib/python3/dist-packages/obd2_viewer"
+          mkdir -p "$APP/data/androbd-locales" "$PKG/usr/bin" \
+            "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/scalable/apps" \
+            "$PKG/usr/share/man/man1" "$PKG/DEBIAN"
+          cp src/obd2_viewer/*.py "$APP/"
+          cp src/obd2_viewer/data/*.csv src/obd2_viewer/data/*.md "$APP/data/"
+          cp src/obd2_viewer/data/androbd-locales/*.properties "$APP/data/androbd-locales/"
           for mo in locale/*/LC_MESSAGES/obd2-viewer.mo; do
             [ -f "$mo" ] || continue
             lang=$(echo "$mo" | cut -d/ -f2)
-            mkdir -p $PKG/usr/share/locale/$lang/LC_MESSAGES
-            cp "$mo" $PKG/usr/share/locale/$lang/LC_MESSAGES/
+            mkdir -p "$PKG/usr/share/locale/$lang/LC_MESSAGES"
+            cp "$mo" "$PKG/usr/share/locale/$lang/LC_MESSAGES/"
           done
-
-          cp data/se.danielnylander.obd2-viewer.desktop $PKG/usr/share/applications/
-          cp data/icons/*.svg $PKG/usr/share/icons/hicolor/scalable/apps/
-          [ -f data/man/obd2-viewer.1 ] && cp data/man/obd2-viewer.1 $PKG/usr/share/man/man1/
-
-          printf '#!/usr/bin/env python3\nfrom obd2_viewer.main import main\nmain()\n' > $PKG/usr/bin/obd2-viewer
-          chmod +x $PKG/usr/bin/obd2-viewer
-
-          cat > $PKG/DEBIAN/control << CTRL
+          cp data/se.danielnylander.obd2-viewer.desktop "$PKG/usr/share/applications/"
+          cp data/icons/*.svg "$PKG/usr/share/icons/hicolor/scalable/apps/"
+          [ ! -f data/man/obd2-viewer.1 ] || cp data/man/obd2-viewer.1 "$PKG/usr/share/man/man1/"
+          printf '#!/usr/bin/env python3\nfrom obd2_viewer.main import main\nmain()\n' > "$PKG/usr/bin/obd2-viewer"
+          chmod +x "$PKG/usr/bin/obd2-viewer"
+          cat > "$PKG/DEBIAN/control" << CTRL
           Package: obd2-viewer
           Version: ${VERSION}
           Section: utils
@@ -78,17 +64,33 @@ jobs:
           Homepage: https://github.com/yeager/obd2-viewer
           Description: OBD2 diagnostic data viewer and logger
           CTRL
+          sed -i 's/^          //' "$PKG/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$PKG" "obd2-viewer_${VERSION}_all.deb"
+          dpkg-deb --info "obd2-viewer_${VERSION}_all.deb"
 
-          # Remove leading spaces from control file
-          sed -i 's/^          //' $PKG/DEBIAN/control
+      - name: Build .rpm
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          mkdir -p "$HOME/rpmbuild/SOURCES" "$HOME/rpmbuild/SPECS"
+          tar --transform "s,^,obd2-viewer-${VERSION}/," \
+            -czf "$HOME/rpmbuild/SOURCES/obd2-viewer-${VERSION}.tar.gz" \
+            src/obd2_viewer data po locale README.md LICENSE
+          cp packaging/obd2-viewer.spec "$HOME/rpmbuild/SPECS/"
+          rpmbuild -bb "$HOME/rpmbuild/SPECS/obd2-viewer.spec" \
+            --define "_topdir $HOME/rpmbuild" --define "version $VERSION"
+          cp "$HOME/rpmbuild/RPMS/noarch/obd2-viewer-${VERSION}-"*.noarch.rpm .
 
-          dpkg-deb --root-owner-group --build $PKG obd2-viewer_${VERSION}_all.deb
-          dpkg-deb --info obd2-viewer_${VERSION}_all.deb
-
-      - name: Create release and upload
+      - name: Create release and upload packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION=${GITHUB_REF_NAME#v}
-          gh release create $GITHUB_REF_NAME obd2-viewer_${VERSION}_all.deb --title "v${VERSION}" --notes "Release v${VERSION}" --repo yeager/obd2-viewer || \
-          gh release upload $GITHUB_REF_NAME obd2-viewer_${VERSION}_all.deb --clobber --repo yeager/obd2-viewer
+          gh release create "$GITHUB_REF_NAME" \
+            "obd2-viewer_${VERSION}_all.deb" \
+            "obd2-viewer-${VERSION}-"*.noarch.rpm \
+            --title "v${VERSION}" --notes "Release v${VERSION}" --repo yeager/obd2-viewer || {
+              gh release upload "$GITHUB_REF_NAME" \
+                "obd2-viewer_${VERSION}_all.deb" \
+                "obd2-viewer-${VERSION}-"*.noarch.rpm \
+                --clobber --repo yeager/obd2-viewer
+            }

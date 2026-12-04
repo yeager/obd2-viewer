@@ -10,10 +10,12 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, GLib, Gio, GObject
+from .settings import load_settings
 
 _ = gettext.gettext
 
-PROFILES_DIR = os.path.expanduser("~/.config/obd2-viewer")
+CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+PROFILES_DIR = os.path.join(CONFIG_HOME, "obd2-viewer")
 PROFILES_FILE = os.path.join(PROFILES_DIR, "connections.json")
 
 BAUD_RATES = [
@@ -67,6 +69,7 @@ class OBDConnection(GObject.Object):
         "disconnected": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "status-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "history-updated": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self):
@@ -74,12 +77,17 @@ class OBDConnection(GObject.Object):
         self._connection = None
         self._port = None
         self._baud = None
+        self._reconnect_attempt = 0
+        self._user_disconnected = False
         self._protocol = None
+        self.current_vehicle = None
+        self.demo_mode = False
+        self.demo_values = {}
         self._lock = threading.Lock()
 
     @property
     def is_connected(self):
-        return self._connection is not None and self._connection.is_connected()
+        return self.demo_mode or (self._connection is not None and self._connection.is_connected())
 
     @property
     def connection(self):
@@ -87,6 +95,8 @@ class OBDConnection(GObject.Object):
 
     @property
     def protocol(self):
+        if self.demo_mode:
+            return _("Demo data")
         if self._connection and self._connection.is_connected():
             try:
                 return str(self._connection.protocol_name())
@@ -96,6 +106,7 @@ class OBDConnection(GObject.Object):
 
     def connect(self, port, baud="auto"):
         """Connect in a background thread."""
+        self._user_disconnected = False
         self._port = port
         self._baud = baud
         thread = threading.Thread(target=self._do_connect, daemon=True)
@@ -106,17 +117,24 @@ class OBDConnection(GObject.Object):
             import obd
             GLib.idle_add(self.emit, "status-changed", _("Connecting to %s…") % self._port)
 
-            kwargs = {"portstr": self._port, "fast": False}
+            options = load_settings()
+            kwargs = {"portstr": self._port, "fast": False,
+                      "timeout": options["connection_timeout_s"]}
             if self._baud and self._baud != "auto":
                 kwargs["baudrate"] = int(self._baud)
 
             conn = obd.OBD(**kwargs)
             if conn.is_connected():
                 with self._lock:
+                    if self._user_disconnected:
+                        conn.close()
+                        return
                     self._connection = conn
                 GLib.idle_add(self.emit, "connected")
                 GLib.idle_add(self.emit, "status-changed",
                               _("Connected to %s") % self._port)
+                self._reconnect_attempt = 0
+                threading.Thread(target=self._watch_connection, args=(conn,), daemon=True).start()
             else:
                 GLib.idle_add(self.emit, "error", _("Failed to connect to %s") % self._port)
                 GLib.idle_add(self.emit, "status-changed", _("Connection failed"))
@@ -130,6 +148,9 @@ class OBDConnection(GObject.Object):
 
     def disconnect(self):
         """Disconnect from OBD adapter."""
+        self.demo_mode = False
+        self.demo_values = {}
+        self._user_disconnected = True
         with self._lock:
             if self._connection:
                 try:
@@ -139,6 +160,40 @@ class OBDConnection(GObject.Object):
                 self._connection = None
         self.emit("disconnected")
         self.emit("status-changed", _("Disconnected"))
+
+    def _watch_connection(self, conn):
+        while not self._user_disconnected:
+            threading.Event().wait(2)
+            with self._lock:
+                if self._connection is not conn:
+                    return
+                try:
+                    connected = conn.is_connected()
+                except Exception:
+                    connected = False
+                if connected:
+                    continue
+                self._connection = None
+            GLib.idle_add(self.emit, "disconnected")
+            if load_settings()["auto_reconnect"]:
+                self.reconnect()
+            return
+
+    def reconnect(self):
+        """Reconnect to the last adapter, if automatic retry is enabled."""
+        options = load_settings()
+        if options["auto_reconnect"] and self._port:
+            self._reconnect_attempt += 1
+            delay = min(30, 2 ** min(self._reconnect_attempt, 5))
+            GLib.timeout_add_seconds(delay, self._retry_connection)
+        else:
+            self.emit("disconnected")
+
+    def _retry_connection(self):
+        if not self._user_disconnected and not self.is_connected:
+            self.emit("status-changed", _("Reconnecting to %s…") % self._port)
+            self.connect(self._port, self._baud or "auto")
+        return GLib.SOURCE_REMOVE
 
     def query(self, command):
         """Thread-safe OBD query."""

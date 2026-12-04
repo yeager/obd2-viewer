@@ -1,5 +1,10 @@
 """Built-in database of common OBD-II Diagnostic Trouble Codes."""
 
+import csv
+import gettext
+from pathlib import Path
+from .obd_localization import dtc_descriptions
+
 # Severity levels
 SEVERITY_CRITICAL = "critical"   # red
 SEVERITY_WARNING = "warning"     # yellow
@@ -170,14 +175,58 @@ DTC_DATABASE = {
 # fmt: on
 
 
+def _load_androbd_catalog():
+    """Load the English code catalog derived from AndrOBD."""
+    path = Path(__file__).parent / "data" / "dtc-codes.csv"
+    try:
+        with path.open(encoding="utf-8", newline="") as catalog_file:
+            return {
+                row["code"]: row["en"]
+                for row in csv.DictReader(catalog_file)
+                if row.get("code") and row.get("en")
+            }
+    except OSError:
+        return {}
+
+
+ANDROBD_DTC_CATALOG = _load_androbd_catalog()
+
+
+def _load_dtc_translations():
+    """Load local build translations, falling back to the installed catalog."""
+    translation = gettext.NullTranslations()
+    locale_dirs = (
+        Path(__file__).resolve().parent / "locale",
+        Path(__file__).resolve().parents[2] / "locale",
+        Path("/usr/share/locale"),
+    )
+    for locale_dir in reversed(locale_dirs):
+        catalog = gettext.translation(
+            "obd2-viewer", localedir=str(locale_dir), fallback=True
+        )
+        catalog.add_fallback(translation)
+        translation = catalog
+    return translation
+
+
+DTC_TRANSLATIONS = _load_dtc_translations()
+
+
 def lookup_dtc(code: str) -> tuple[str, str]:
     """Look up a DTC code and return (description, severity).
 
     Returns a generic description if code is not in the database.
     """
     code = code.upper().strip()
-    if code in DTC_DATABASE:
-        return DTC_DATABASE[code]
+    catalog_entry = ANDROBD_DTC_CATALOG.get(code)
+    curated_entry = DTC_DATABASE.get(code)
+
+    if catalog_entry or curated_entry:
+        source_description = catalog_entry or curated_entry[0]
+        description = dtc_descriptions().get(code) or DTC_TRANSLATIONS.pgettext(
+            f"DTC: {code}", source_description)
+        severity = curated_entry[1] if curated_entry else SEVERITY_WARNING
+        return description, severity
 
     # Generate generic description from code prefix
     prefixes = {

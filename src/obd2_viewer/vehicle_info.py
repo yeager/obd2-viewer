@@ -25,6 +25,7 @@ class VehicleInfoPage(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self._obd = obd_connection
         self._info_rows = {}
+        self._demo_active = False
 
         self.set_margin_top(12)
         self.set_margin_bottom(12)
@@ -78,7 +79,29 @@ class VehicleInfoPage(Gtk.Box):
         self._pids_label.add_css_class("dim-label")
         self._pids_group.add(self._pids_label)
 
+    def set_demo_mode(self, active):
+        self._demo_active = active
+        if active:
+            values = {
+                "VIN": "1GNKVGKD8GJ123456",
+                "ELM_VERSION": _("Demo ECU · Generic OBD-II"),
+                "CALIBRATION_ID": "DEMO-2018-ECU-01",
+                "protocol": "Demo data",
+            }
+            for key, value in values.items():
+                self._info_rows[key].set_subtitle(value)
+            self._pids_label.set_text("RPM, SPEED, COOLANT_TEMP, ENGINE_LOAD, INTAKE_TEMP, THROTTLE_POS")
+            self._status.set_text(_("Demo sample data"))
+        else:
+            for row in self._info_rows.values():
+                row.set_subtitle("—")
+            self._pids_label.set_text(_("Connect and read to see supported PIDs"))
+            self._status.set_text("")
+
     def _on_read(self, btn):
+        if self._demo_active:
+            self._status.set_text(_("Demo sample data"))
+            return
         if not self._obd.is_connected:
             self._status.set_text(_("Not connected"))
             return

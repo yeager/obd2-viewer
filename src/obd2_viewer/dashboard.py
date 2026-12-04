@@ -9,19 +9,21 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, GLib
 
 from .gauges import ArcGauge, BarGauge
+from .settings import load_settings
+from .obd_localization import localized_obd_message
 
 _ = gettext.gettext
 
 # PID definitions: (obd command name, label, unit, min, max, warn, danger, gauge_type)
 DASHBOARD_PIDS = [
-    ("RPM", _("RPM"), _("rpm"), 0, 8000, 6500, 7500, "arc"),
-    ("SPEED", _("Speed"), _("km/h"), 0, 300, None, None, "arc"),
-    ("COOLANT_TEMP", _("Coolant Temp"), "°C", -40, 150, 100, 115, "arc"),
-    ("INTAKE_TEMP", _("Intake Temp"), "°C", -40, 80, 50, 65, "arc"),
-    ("THROTTLE_POS", _("Throttle"), "%", 0, 100, None, None, "bar"),
-    ("ENGINE_LOAD", _("Engine Load"), "%", 0, 100, 85, 95, "bar"),
-    ("INTAKE_PRESSURE", _("Boost"), _("kPa"), 0, 300, 200, 255, "arc"),
-    ("FUEL_STATUS", _("Fuel Status"), "", 0, 1, None, None, "text"),
+    ("RPM", localized_obd_message("engine_speed", _("RPM")), _("rpm"), 0, 8000, 6500, 7500, "arc"),
+    ("SPEED", localized_obd_message("vehicle_speed", _("Speed")), _("km/h"), 0, 300, None, None, "arc"),
+    ("COOLANT_TEMP", localized_obd_message("engine_coolant_temperature", _("Coolant Temp")), "°C", -40, 150, 100, 115, "arc"),
+    ("INTAKE_TEMP", localized_obd_message("intake_air_temperature", _("Intake Temp")), "°C", -40, 80, 50, 65, "arc"),
+    ("THROTTLE_POS", localized_obd_message("throttle_position", _("Throttle")), "%", 0, 100, None, None, "bar"),
+    ("ENGINE_LOAD", localized_obd_message("engine_load_calculated", _("Engine Load")), "%", 0, 100, 85, 95, "bar"),
+    ("INTAKE_PRESSURE", localized_obd_message("intake_manifold_pressure", _("Boost")), _("kPa"), 0, 300, 200, 255, "arc"),
+    ("FUEL_STATUS", localized_obd_message("status_fuel_system", _("Fuel Status")), "", 0, 1, None, None, "text"),
 ]
 
 
@@ -33,7 +35,7 @@ class DashboardPage(Gtk.Box):
         self._obd = obd_connection
         self._gauges = {}
         self._timer_id = None
-        self._refresh_hz = 2
+        self._refresh_hz = load_settings()["dashboard_refresh_hz"]
         self._fuel_status_label = None
 
         self.set_margin_top(12)
@@ -122,6 +124,13 @@ class DashboardPage(Gtk.Box):
             self.stop_polling()
             self.start_polling()
 
+    def set_refresh_rate(self, rate):
+        self._refresh_hz = min(10, max(1, int(rate)))
+        self._rate_spin.set_value(self._refresh_hz)
+        if self._timer_id:
+            self.stop_polling()
+            self.start_polling()
+
     def start_polling(self):
         """Start polling OBD data."""
         if self._timer_id:
@@ -183,6 +192,16 @@ class DashboardPage(Gtk.Box):
 
             gauge.value = val
         return False
+
+    def set_demo_values(self, values):
+        self._update_gauges(values)
+
+    def clear_demo_values(self):
+        for gauge in self._gauges.values():
+            if gauge is not None:
+                gauge.value = 0
+        if self._fuel_status_label:
+            self._fuel_status_label.set_text("—")
 
     def get_current_values(self):
         """Return current dashboard values as dict for export."""

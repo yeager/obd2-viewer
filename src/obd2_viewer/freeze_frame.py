@@ -34,6 +34,7 @@ class FreezeFramePage(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self._obd = obd_connection
         self._data = []
+        self._demo_active = False
 
         self.set_margin_top(12)
         self.set_margin_bottom(12)
@@ -67,6 +68,22 @@ class FreezeFramePage(Gtk.Box):
 
         self._show_empty()
 
+    def set_demo_mode(self, active):
+        self._demo_active = active
+        if active:
+            self._display_results([
+                (_("Engine RPM"), "1,042 rpm"),
+                (_("Vehicle speed"), "52 km/h"),
+                (_("Engine coolant temperature"), "92 °C"),
+                (_("Calculated Load Value"), "41 %"),
+                (_("Throttle Position"), "21 %"),
+            ])
+            self._status.set_text(_("Demo sample data"))
+        else:
+            self._data = []
+            self._show_empty()
+            self._status.set_text("")
+
     def _show_empty(self):
         self._clear_list()
         row = Adw.ActionRow(
@@ -84,6 +101,9 @@ class FreezeFramePage(Gtk.Box):
             self._list.remove(child)
 
     def _on_read(self, btn):
+        if self._demo_active:
+            self._status.set_text(_("Demo sample data"))
+            return
         if not self._obd.is_connected:
             self._status.set_text(_("Not connected"))
             return
@@ -100,24 +120,11 @@ class FreezeFramePage(Gtk.Box):
         results = []
         for pid_name in FREEZE_FRAME_PIDS:
             try:
-                # Freeze frame uses frame 0 by default
-                cmd = obd.commands["FREEZE_DTC"]
+                # Read frame 0's matching PID, not the freeze DTC over and over.
+                cmd = obd.commands[f"DTC_{pid_name}"]
                 resp = self._obd.query(cmd)
                 if resp and not resp.is_null():
                     results.append((pid_name, str(resp.value)))
-            except (KeyError, Exception):
-                pass
-
-            # Also try reading the PID directly (some adapters return freeze data this way)
-            try:
-                cmd = obd.commands[pid_name]
-                resp = self._obd.query(cmd)
-                if resp and not resp.is_null():
-                    try:
-                        val = f"{resp.value.magnitude:.1f} {resp.value.units}"
-                    except AttributeError:
-                        val = str(resp.value)
-                    results.append((pid_name, val))
             except (KeyError, Exception):
                 pass
 

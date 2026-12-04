@@ -4,11 +4,25 @@
 import sys
 import gettext
 from datetime import datetime
+from pathlib import Path
 
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, Gio, GLib
+
+# Initialize gettext before importing UI modules that translate labels at import time.
+TEXTDOMAIN = 'obd2-viewer'
+_BUNDLED_LOCALE_DIR = Path(__file__).resolve().parent / 'locale'
+_SOURCE_LOCALE_DIR = Path(__file__).resolve().parents[2] / 'locale'
+_SYSTEM_LOCALE_DIR = Path('/usr/share/locale')
+_LOCALE_DIR = next(
+    (path for path in (_BUNDLED_LOCALE_DIR, _SOURCE_LOCALE_DIR)
+     if (path / 'sv' / 'LC_MESSAGES' / f'{TEXTDOMAIN}.mo').is_file()),
+    _SYSTEM_LOCALE_DIR,
+)
+gettext.textdomain(TEXTDOMAIN)
+gettext.bindtextdomain(TEXTDOMAIN, str(_LOCALE_DIR))
 
 from . import __version__
 from .connection import OBDConnection, ConnectionDialog
@@ -18,12 +32,12 @@ from .logger import LoggerPage
 from .vehicle_info import VehicleInfoPage
 from .freeze_frame import FreezeFramePage
 from .export import ExportDialog
+from .settings import AdvancedSettingsDialog
+from .vehicle_history import VehicleHistoryPage
+from .monitors import MonitorPage
+from .demo import DemoModeController
 from obd2_viewer.accessibility import AccessibilityManager
 
-# Set up gettext
-TEXTDOMAIN = 'obd2-viewer'
-gettext.textdomain(TEXTDOMAIN)
-gettext.bindtextdomain(TEXTDOMAIN, '/usr/share/locale')
 _ = gettext.gettext
 
 
@@ -39,8 +53,11 @@ def _load_wlc_settings():
     import os, json
     p = _wlc_settings_path()
     if os.path.exists(p):
-        with open(p) as f:
-            return json.load(f)
+        try:
+            with open(p) as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
     return {"welcome_shown": False}
 
 def _save_wlc_settings(s):
@@ -57,6 +74,8 @@ class MainWindow(Adw.ApplicationWindow):
 
         # OBD connection
         self._obd = OBDConnection()
+        self._demo = None
+        self._demo_active = False
         self._obd.connect("connected", self._on_connected)
         self._obd.connect("disconnected", self._on_disconnected)
         self._obd.connect("error", self._on_connection_error)
@@ -74,6 +93,11 @@ class MainWindow(Adw.ApplicationWindow):
         self._connect_btn.set_tooltip_text(_("Connect to Vehicle"))
         self._connect_btn.connect("clicked", self._on_connect_clicked)
         header.pack_start(self._connect_btn)
+
+        self._demo_btn = Gtk.Button(label=_("Demo Mode"))
+        self._demo_btn.set_tooltip_text(_("Show the app with simulated vehicle data"))
+        self._demo_btn.connect("clicked", lambda *_args: self.show_demo(None, None))
+        header.pack_start(self._demo_btn)
 
         # Connection status indicator
         self._conn_indicator = Gtk.Image.new_from_icon_name("network-offline-symbolic")
@@ -97,6 +121,8 @@ class MainWindow(Adw.ApplicationWindow):
         menu_btn.set_icon_name("open-menu-symbolic")
         menu = Gio.Menu()
         menu.append(_("Keyboard Shortcuts"), "app.shortcuts")
+        menu.append(_("Advanced Settings"), "app.settings")
+        menu.append(_("Toggle Demo Mode"), "app.demo")
         menu.append(_("About OBD2 Viewer"), "app.about")
         menu_btn.set_menu_model(menu)
         header.pack_end(menu_btn)
@@ -139,6 +165,16 @@ class MainWindow(Adw.ApplicationWindow):
             self._freeze_frame, "freeze", _("Freeze Frame"), "media-playlist-consecutive-symbolic"
         )
 
+        self._monitors = MonitorPage(self._obd)
+        self._view_stack.add_titled_with_icon(
+            self._monitors, "monitors", _("Readiness"), "emblem-ok-symbolic"
+        )
+
+        self._history_page = VehicleHistoryPage(self._obd)
+        self._view_stack.add_titled_with_icon(
+            self._history_page, "history", _("Garage & History"), "document-open-recent-symbolic"
+        )
+
         # Status bar
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         status_box.set_margin_start(12)
@@ -165,17 +201,116 @@ class MainWindow(Adw.ApplicationWindow):
         # Update clock
         GLib.timeout_add_seconds(1, self._update_clock)
         self._update_clock()
+        self._wlc_settings = _load_wlc_settings()
+        GLib.idle_add(self._show_welcome_if_needed)
+
+    def _show_welcome_if_needed(self):
+        if not self._wlc_settings.get("welcome_shown"):
+            self._show_welcome(self)
+        return GLib.SOURCE_REMOVE
+
+    def _show_welcome(self, win):
+        dialog = Adw.Dialog()
+        dialog.set_title(_("Welcome"))
+        dialog.set_content_width(520)
+        dialog.set_content_height(560)
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_show_title(False)
+        close_button = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        close_button.set_tooltip_text(_("Close"))
+        close_button.connect("clicked", self._on_welcome_close, dialog)
+        header.pack_end(close_button)
+        toolbar.add_top_bar(header)
+
+        content = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=18,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            hexpand=True,
+            vexpand=True,
+        )
+        content.set_margin_start(36)
+        content.set_margin_end(36)
+        icon = Gtk.Image.new_from_icon_name("speedometer-symbolic")
+        icon.set_pixel_size(72)
+        content.append(icon)
+        title = Gtk.Label(label=_("Welcome to OBD2 Viewer"))
+        title.add_css_class("title-1")
+        title.set_wrap(True)
+        title.set_justify(Gtk.Justification.CENTER)
+        content.append(title)
+        description = Gtk.Label(
+            label=_("Read vehicle diagnostics via OBD-II.\n\n✓ Read diagnostic trouble codes\n✓ Real-time sensor data\n✓ Export reports")
+        )
+        description.set_wrap(True)
+        description.set_max_width_chars(58)
+        description.set_justify(Gtk.Justification.CENTER)
+        content.append(description)
+        btn = Gtk.Button(label=_("Get Started"))
+        btn.add_css_class("suggested-action")
+        btn.add_css_class("pill")
+        btn.set_halign(Gtk.Align.CENTER)
+        btn.connect("clicked", self._on_welcome_close, dialog)
+        content.append(btn)
+        toolbar.set_content(content)
+        dialog.set_child(toolbar)
+        dialog.present(win)
+
+    def _on_welcome_close(self, btn, dialog):
+        self._wlc_settings["welcome_shown"] = True
+        _save_wlc_settings(self._wlc_settings)
+        dialog.close()
 
     def _update_clock(self):
         self._time_label.set_text(datetime.now().strftime("%H:%M:%S"))
         return True
 
     def _on_connect_clicked(self, btn):
+        if self._demo_active:
+            self._stop_demo()
+            return
         if self._obd.is_connected:
             self._obd.disconnect()
         else:
             dialog = ConnectionDialog(self._obd)
             dialog.present(self)
+
+    def show_demo(self, action, param):
+        if self._demo_active:
+            self._stop_demo()
+            return
+        if self._obd.is_connected:
+            self._set_status(_("Disconnect the vehicle before starting demo mode"))
+            return
+        self._demo = DemoModeController(self)
+        self._demo.start()
+        self._conn_indicator.set_from_icon_name("media-playback-start-symbolic")
+        self._conn_indicator.set_tooltip_text(_("Demo mode"))
+        self._connect_btn.set_icon_name("media-playback-stop-symbolic")
+        self._connect_btn.set_tooltip_text(_("Stop Demo Mode"))
+        self._demo_btn.set_label(_("Stop Demo"))
+        self._demo_btn.add_css_class("suggested-action")
+        self._demo_btn.set_tooltip_text(_("Stop the simulated vehicle demo"))
+        self._vehicle_label.set_text(_("Example Vehicle (Demo)"))
+        self._protocol_label.set_text(self._obd.protocol or "")
+        self._set_status(_("Demo mode is active. No vehicle is connected."))
+
+    def _stop_demo(self):
+        if self._demo:
+            self._demo.stop()
+            self._demo = None
+        self._conn_indicator.set_from_icon_name("network-offline-symbolic")
+        self._conn_indicator.set_tooltip_text(_("Disconnected"))
+        self._connect_btn.set_icon_name("network-wired-symbolic")
+        self._connect_btn.set_tooltip_text(_("Connect to Vehicle"))
+        self._demo_btn.set_label(_("Demo Mode"))
+        self._demo_btn.remove_css_class("suggested-action")
+        self._demo_btn.set_tooltip_text(_("Show the app with simulated vehicle data"))
+        self._vehicle_label.set_text(_("No vehicle connected"))
+        self._protocol_label.set_text("")
+        self._set_status(_("Demo mode ended"))
 
     def _on_connected(self, conn):
         self._conn_indicator.set_from_icon_name("network-wired-symbolic")
@@ -220,8 +355,7 @@ class MainWindow(Adw.ApplicationWindow):
         about.set_issue_url("https://github.com/yeager/obd2-viewer/issues")
         about.set_copyright("© 2026 Daniel Nylander")
         about.set_license_type(Gtk.License.GPL_3_0)
-        about.set_developers(["Daniel Nylander <daniel@danielnylander.se>"])
-        about.set_translator_credits(_("Translate this app: https://www.transifex.com/danielnylander/obd2-viewer/"))
+        about.set_translator_credits(_("Translate this app: %s") % "https://www.transifex.com/danielnylander/obd2-viewer/")
         about.present(self)
 
     def show_shortcuts(self, action, param):
@@ -270,10 +404,6 @@ class MainWindow(Adw.ApplicationWindow):
         shortcuts = builder.get_object("shortcuts")
         shortcuts.set_transient_for(self)
         shortcuts.present()
-        # Welcome dialog
-        self._wlc_settings = _load_wlc_settings()
-        if not self._wlc_settings.get("welcome_shown"):
-            self._show_welcome(self.props.active_window or self)
 
 
     def show_export(self, action, param):
@@ -286,6 +416,15 @@ class MainWindow(Adw.ApplicationWindow):
         }
         dialog = ExportDialog(data_sources)
         dialog.present(self)
+
+    def show_settings(self, action, param):
+        dialog = AdvancedSettingsDialog(self._apply_advanced_settings)
+        dialog.present(self)
+
+    def _apply_advanced_settings(self, values):
+        self._dashboard.set_refresh_rate(values["dashboard_refresh_hz"])
+        self._logger.set_sample_interval(values["logger_sample_ms"])
+        self._history_page.apply_settings(values)
 
     def refresh_data(self, action, param):
         self._set_status(_("Refreshing…"))
@@ -317,6 +456,8 @@ class Application(Adw.Application):
             ("shortcuts", self.show_shortcuts),
             ("refresh", self.refresh_data),
             ("export", self.show_export),
+            ("settings", self.show_settings),
+            ("demo", self.show_demo),
         ]
         for name, callback in actions:
             action = Gio.SimpleAction.new(name, None)
@@ -352,6 +493,16 @@ class Application(Adw.Application):
         if window:
             window.show_export(action, param)
 
+    def show_settings(self, action, param):
+        window = self.props.active_window
+        if window:
+            window.show_settings(action, param)
+
+    def show_demo(self, action, param):
+        window = self.props.active_window
+        if window:
+            window.show_demo(action, param)
+
 
 def main():
     app = Application()
@@ -360,35 +511,6 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-    def _show_welcome(self, win):
-        dialog = Adw.Dialog()
-        dialog.set_title(_("Welcome"))
-        dialog.set_content_width(420)
-        dialog.set_content_height(480)
-        page = Adw.StatusPage()
-        page.set_icon_name("speedometer-symbolic")
-        page.set_title(_("Welcome to OBD2 Viewer"))
-        page.set_description(_("Read vehicle diagnostics via OBD-II.\n\n✓ Read diagnostic trouble codes\n✓ Real-time sensor data\n✓ Export reports"))
-        btn = Gtk.Button(label=_("Get Started"))
-        btn.add_css_class("suggested-action")
-        btn.add_css_class("pill")
-        btn.set_halign(Gtk.Align.CENTER)
-        btn.set_margin_top(12)
-        btn.connect("clicked", self._on_welcome_close, dialog)
-        page.set_child(btn)
-        box = Adw.ToolbarView()
-        hb = Adw.HeaderBar()
-        hb.set_show_title(False)
-        box.add_top_bar(hb)
-        box.set_content(page)
-        dialog.set_child(box)
-        dialog.present(win)
-
-    def _on_welcome_close(self, btn, dialog):
-        self._wlc_settings["welcome_shown"] = True
-        _save_wlc_settings(self._wlc_settings)
-        dialog.close()
 
 
 

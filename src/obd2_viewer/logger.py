@@ -11,6 +11,8 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, GLib
+from .settings import load_settings
+from .obd_localization import localized_obd_message
 
 _ = gettext.gettext
 
@@ -21,6 +23,21 @@ LOGGABLE_PIDS = [
     "MAF", "TIMING_ADVANCE", "SHORT_FUEL_TRIM_1",
     "LONG_FUEL_TRIM_1", "FUEL_PRESSURE",
 ]
+
+PID_LABELS = {
+    "RPM": localized_obd_message("engine_speed", _("Engine speed (RPM)")),
+    "SPEED": localized_obd_message("vehicle_speed", _("Vehicle speed")),
+    "COOLANT_TEMP": localized_obd_message("engine_coolant_temperature", _("Coolant temperature")),
+    "INTAKE_TEMP": localized_obd_message("intake_air_temperature", _("Intake air temperature")),
+    "THROTTLE_POS": localized_obd_message("throttle_position", _("Throttle position")),
+    "ENGINE_LOAD": localized_obd_message("engine_load_calculated", _("Engine load")),
+    "INTAKE_PRESSURE": localized_obd_message("intake_manifold_pressure", _("Intake pressure")),
+    "MAF": localized_obd_message("mass_airflow", _("Mass air flow")),
+    "TIMING_ADVANCE": localized_obd_message("ignition_timing_advance_cyl1", _("Timing advance")),
+    "SHORT_FUEL_TRIM_1": localized_obd_message("fuel_trim_short_b1", _("Short-term fuel trim, bank 1")),
+    "LONG_FUEL_TRIM_1": localized_obd_message("fuel_trim_long_b1", _("Long-term fuel trim, bank 1")),
+    "FUEL_PRESSURE": localized_obd_message("fuel_pressure", _("Fuel pressure")),
+}
 
 
 class ChartWidget(Gtk.DrawingArea):
@@ -132,7 +149,7 @@ class ChartWidget(Gtk.DrawingArea):
             cr.rectangle(legend_x, legend_y + idx * 18 - 8, 12, 12)
             cr.fill()
             cr.move_to(legend_x + 16, legend_y + idx * 18 + 2)
-            cr.show_text(name)
+            cr.show_text(PID_LABELS.get(name, name))
 
 
 class LoggerPage(Gtk.Box):
@@ -145,6 +162,8 @@ class LoggerPage(Gtk.Box):
         self._log_data = {}  # {pid: [(timestamp, value), ...]}
         self._selected_pids = set()
         self._start_time = None
+        self._sample_interval_ms = load_settings()["logger_sample_ms"]
+        self._query_lock = threading.Lock()
 
         self.set_margin_top(12)
         self.set_margin_bottom(12)
@@ -183,13 +202,14 @@ class LoggerPage(Gtk.Box):
 
         # PID selection
         pid_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        pid_box.set_size_request(320, -1)
         pid_label = Gtk.Label(label=_("Select PIDs to log:"))
         pid_label.set_halign(Gtk.Align.START)
         pid_label.add_css_class("heading")
         pid_box.append(pid_label)
 
-        pid_scroll = Gtk.ScrolledWindow()
-        pid_scroll.set_size_request(180, -1)
+        pid_scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        pid_scroll.set_min_content_width(300)
         pid_box.append(pid_scroll)
 
         self._pid_list = Gtk.ListBox()
@@ -203,17 +223,24 @@ class LoggerPage(Gtk.Box):
             row.set_margin_end(8)
             row.set_margin_top(4)
             row.set_margin_bottom(4)
-            check = Gtk.CheckButton(label=pid)
+            check = Gtk.CheckButton(label=PID_LABELS.get(pid, pid))
             check.connect("toggled", self._on_pid_toggled, pid)
             row.append(check)
             self._pid_list.append(row)
 
         paned.set_start_child(pid_box)
-        paned.set_position(200)
+        paned.set_position(320)
 
         # Chart
         self._chart = ChartWidget()
         paned.set_end_child(self._chart)
+
+    def set_sample_interval(self, interval_ms):
+        self._sample_interval_ms = min(5000, max(100, int(interval_ms)))
+
+    def set_demo_mode(self, active):
+        if not active and self._recording:
+            self._stop_recording()
 
     def _on_pid_toggled(self, check, pid):
         if check.get_active():
@@ -243,7 +270,7 @@ class LoggerPage(Gtk.Box):
         self._save_btn.set_sensitive(False)
         self._status.set_text(_("Recording…"))
 
-        self._timer_id = GLib.timeout_add(500, self._record_tick)
+        self._timer_id = GLib.timeout_add(self._sample_interval_ms, self._record_tick)
 
     def _stop_recording(self):
         self._recording = False
@@ -258,34 +285,55 @@ class LoggerPage(Gtk.Box):
     def _record_tick(self):
         if not self._recording:
             return False
-        threading.Thread(target=self._read_and_store, daemon=True).start()
+        if not self._query_lock.locked():
+            selected_pids = tuple(self._selected_pids)
+            threading.Thread(
+                target=self._read_and_store, args=(selected_pids,), daemon=True
+            ).start()
         return True
 
-    def _read_and_store(self):
+    def _read_and_store(self, selected_pids):
+        if not self._query_lock.acquire(blocking=False):
+            return
+        if self._obd.demo_mode:
+            now = time.time()
+            elapsed = now - (self._start_time or now)
+            results = {
+                pid: (elapsed, float(self._obd.demo_values[pid]))
+                for pid in selected_pids
+                if pid in self._obd.demo_values and isinstance(self._obd.demo_values[pid], (int, float))
+            }
+            if results:
+                GLib.idle_add(self._store_results, results)
+            self._query_lock.release()
+            return
         try:
             import obd
         except ImportError:
+            self._query_lock.release()
             return
 
         now = time.time()
         elapsed = now - (self._start_time or now)
         results = {}
 
-        for pid in self._selected_pids:
-            try:
-                cmd = obd.commands[pid]
-                resp = self._obd.query(cmd)
-                if resp and not resp.is_null():
-                    try:
-                        val = resp.value.magnitude
-                    except AttributeError:
-                        val = float(resp.value)
-                    results[pid] = (elapsed, val)
-            except (KeyError, Exception):
-                pass
-
-        if results:
-            GLib.idle_add(self._store_results, results)
+        try:
+            for pid in selected_pids:
+                try:
+                    cmd = obd.commands[pid]
+                    resp = self._obd.query(cmd)
+                    if resp and not resp.is_null():
+                        try:
+                            val = resp.value.magnitude
+                        except AttributeError:
+                            val = float(resp.value)
+                        results[pid] = (elapsed, val)
+                except (KeyError, Exception):
+                    pass
+            if results:
+                GLib.idle_add(self._store_results, results)
+        finally:
+            self._query_lock.release()
 
     def _store_results(self, results):
         for pid, (t, v) in results.items():
@@ -296,7 +344,10 @@ class LoggerPage(Gtk.Box):
         self._chart.set_data(self._log_data)
         samples = sum(len(v) for v in self._log_data.values())
         elapsed = time.time() - (self._start_time or time.time())
-        self._status.set_text(_("Recording… %d samples (%.0fs)") % (samples, elapsed))
+        self._status.set_text(_("Recording… %(samples)d samples (%(seconds).0fs)") % {
+            "samples": samples,
+            "seconds": elapsed,
+        })
         return False
 
     def _on_save_csv(self, btn):
